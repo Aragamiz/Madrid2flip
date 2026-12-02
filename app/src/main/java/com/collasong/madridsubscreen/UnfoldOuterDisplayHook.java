@@ -75,6 +75,8 @@ public final class UnfoldOuterDisplayHook {
     public static final String KEY_REAR_ENGINE_ENABLED = "madrid_rear_engine_enabled";
     /** 双击背屏关闭/息屏：1=开启(默认，拦截原生 goToSleep 改为仅关背屏不锁内屏), 0=关闭(禁止双击锁背屏) */
     public static final String KEY_REAR_DOUBLE_TAP_SLEEP = "madrid_rear_double_tap_sleep";
+    /** 外屏唤起背屏时隐藏系统状态栏：1=隐藏(默认), 0=保留状态栏显示 */
+    public static final String KEY_REAR_HIDE_STATUS_BAR = "madrid_rear_hide_status_bar";
     public static final String EXTRA_FOLDED_MODE = "madrid_folded_mode";
 
     private static final float FLIP2_MIN_BRIGHTNESS = 0.000854597f;
@@ -589,6 +591,22 @@ public final class UnfoldOuterDisplayHook {
         }
     }
 
+    private static boolean isDisplayOn(Context ctx, int displayId) {
+        if (ctx == null) {
+            return false;
+        }
+        try {
+            android.hardware.display.DisplayManager dm =
+                    (android.hardware.display.DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                android.view.Display d = dm.getDisplay(displayId);
+                return d != null && d.getState() == android.view.Display.STATE_ON;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private static void toggleRearScreenIfUnfolded(String reason) {
         Object service = sDeviceStateService;
         if (service == null) {
@@ -625,10 +643,15 @@ public final class UnfoldOuterDisplayHook {
                 }
                 return;
             }
-            if (committedId == 5) {
+            boolean rearOn = isDisplayOn(sSystemContext, 1);
+            boolean innerOn = isDisplayOn(sSystemContext, 0);
+            if (committedId == 5 && rearOn) {
                 cancelRearState(reason);
                 notifyBackTapFeedback(false);
             } else {
+                // 内屏模式开启背屏时，若背屏已熄灭且内屏未点亮（或处于 state=5 息屏状态），双击指纹键重新打开背屏
+                XposedBridge.log(TAG + ": toggleRearScreenIfUnfolded -> re-open rear (committed=" + committedId
+                        + ", rearOn=" + rearOn + ", innerOn=" + innerOn + ", reason=" + reason + ")");
                 enterRearState(reason);
                 notifyBackTapFeedback(true);
             }

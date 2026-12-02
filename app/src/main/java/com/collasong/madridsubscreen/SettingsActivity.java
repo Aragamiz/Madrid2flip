@@ -330,6 +330,17 @@ public class SettingsActivity extends Activity {
 
         addDivider(displayCard);
 
+        addSwitchRow(displayCard,
+                "唤起背屏时隐藏状态栏",
+                "开启后外屏唤起小米 18 背屏时隐藏顶部系统状态栏（沉浸全屏）；关闭后保留状态栏显示，下次亮屏生效",
+                getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_HIDE_STATUS_BAR, 1) == 1,
+                (b, checked) -> {
+                    runRootCmd("settings put global " + UnfoldOuterDisplayHook.KEY_REAR_HIDE_STATUS_BAR + " " + (checked ? "1" : "0"));
+                    toast(checked ? "已开启：唤起背屏时隐藏状态栏" : "已关闭：唤起背屏时保留状态栏");
+                });
+
+        addDivider(displayCard);
+
         TextView faTitle = new TextView(this);
         faTitle.setText("翻转 / 弯折时双摄避让方式");
         faTitle.setTextSize(14);

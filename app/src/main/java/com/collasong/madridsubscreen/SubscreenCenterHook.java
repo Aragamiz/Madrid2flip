@@ -1262,6 +1262,32 @@ public final class SubscreenCenterHook {
 
     private static volatile long sLastSleepInterceptMs = 0L;
 
+    private static boolean isHideStatusBarEnabled(Context ctx) {
+        if (ctx == null) {
+            return true;
+        }
+        try {
+            return Settings.Global.getInt(ctx.getContentResolver(),
+                    UnfoldOuterDisplayHook.KEY_REAR_HIDE_STATUS_BAR, 1) == 1;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static void applyRearSystemBars(Activity act, android.view.WindowInsetsController ic) {
+        if (act == null || ic == null || Build.VERSION.SDK_INT < 30) {
+            return;
+        }
+        ic.hide(android.view.WindowInsets.Type.navigationBars());
+        if (isHideStatusBarEnabled(act)) {
+            ic.hide(android.view.WindowInsets.Type.statusBars());
+        } else {
+            ic.show(android.view.WindowInsets.Type.statusBars());
+        }
+        ic.setSystemBarsBehavior(
+                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
     private static boolean isDoubleTapSleepEnabled(Context ctx) {
         if (ctx == null) {
             return true;
@@ -1514,10 +1540,7 @@ public final class SubscreenCenterHook {
                         act.getWindow().setAttributes(wlp);
                         android.view.WindowInsetsController ic = act.getWindow().getInsetsController();
                         if (ic != null) {
-                            ic.hide(android.view.WindowInsets.Type.statusBars()
-                                    | android.view.WindowInsets.Type.navigationBars());
-                            ic.setSystemBarsBehavior(
-                                    android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                            applyRearSystemBars(act, ic);
                         }
                     }
                     return false;
@@ -1826,10 +1849,7 @@ public final class SubscreenCenterHook {
                 if (Build.VERSION.SDK_INT >= 30 && act.getWindow() != null) {
                     android.view.WindowInsetsController ic = act.getWindow().getInsetsController();
                     if (ic != null) {
-                        ic.hide(android.view.WindowInsets.Type.statusBars()
-                                | android.view.WindowInsets.Type.navigationBars());
-                        ic.setSystemBarsBehavior(
-                                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        applyRearSystemBars(act, ic);
                     }
                 }
 

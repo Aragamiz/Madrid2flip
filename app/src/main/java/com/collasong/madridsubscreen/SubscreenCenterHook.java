@@ -592,18 +592,42 @@ public final class SubscreenCenterHook {
                             return;
                         }
                         sRearActRef = new WeakReference<>(act);
+                        try {
+                            if (act.getIntent() != null && act.getIntent().hasExtra(UnfoldOuterDisplayHook.EXTRA_HALF_OPEN)) {
+                                sIsHalfOpen = act.getIntent().getBooleanExtra(UnfoldOuterDisplayHook.EXTRA_HALF_OPEN, false);
+                            }
+                        } catch (Throwable ignored) {
+                        }
                         // Activity 重建后旧状态失效，强制重新套用一次
                         sLastWindowTouchable = null;
                         bindTouchLockObserver(act);
+                        applyRearSystemBars(act);
                         // display 切换与窗口添加有延迟，推迟一拍再套用
                         act.getWindow().getDecorView().postDelayed(
-                                () -> applyRearWindowTouchable(act), 300L);
+                                () -> {
+                                    applyRearWindowTouchable(act);
+                                    applyRearSystemBars(act);
+                                }, 300L);
                         startTouchLockTicker();
                     } catch (Throwable ignored) {
                     }
                 }
             });
-            XposedBridge.log(TAG + ": hooked SubScreenLauncher.onResume for window touchability");
+            XposedBridge.hookAllMethods(launcherCls, "onWindowFocusChanged", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.args != null && param.args.length > 0 && Boolean.TRUE.equals(param.args[0])) {
+                            Activity act = (Activity) param.thisObject;
+                            if (act != null && !act.isFinishing()) {
+                                applyRearSystemBars(act);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XposedBridge.log(TAG + ": hooked SubScreenLauncher.onResume + onWindowFocusChanged for window touchability & status bar");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": hook window touchability failed: " + t);
         }
@@ -1271,6 +1295,41 @@ public final class SubscreenCenterHook {
                     UnfoldOuterDisplayHook.KEY_REAR_HIDE_STATUS_BAR, 1) == 1;
         } catch (Throwable ignored) {
             return true;
+        }
+    }
+
+    private static void applyRearSystemBars(Activity act) {
+        if (act == null || act.getWindow() == null) {
+            return;
+        }
+        android.view.Window win = act.getWindow();
+        boolean hideStatus = isHideStatusBarEnabled(act);
+        try {
+            if (hideStatus) {
+                win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+                win.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            } else {
+                win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                win.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController ic = win.getInsetsController();
+                if (ic != null) {
+                    applyRearSystemBars(act, ic);
+                }
+            }
+            View decor = win.getDecorView();
+            if (decor != null) {
+                int sysUi = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (hideStatus) {
+                    sysUi |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_FULLSCREEN;
+                }
+                decor.setSystemUiVisibility(sysUi);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

@@ -17,5 +17,6 @@
 > **挂载环境与排查提示**：
 > - KernelSU 环境下请**先安装并启用 Magic Mount RS（或 `meta-overlayfs`）与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip` 并重启（`v1.0.1` 已内置元模块检测与 `/data/app/` 用户版残留自动清理）。
 > - **务必在 LSPosed 作用域中勾选 `com.xiaomi.subscreencenter`** 并重启！漏勾会导致 Zygisk Next 对其执行 `umount` 卸载自身 APK，或导致触摸锁定与视口适配不生效；同时避免与 FlipDuo 等外屏顶层悬浮侧栏模块同时启用。
+> - **已知限制**：半折状态下重力传感器无法可靠自动旋转（固定为 `180°` 摄像头朝下，可通过避让方式调整）；内外屏均休眠熄屏时，外屏触控与指纹双击手势会被系统一并关闭，需先唤醒设备后再开启背屏。
 >
 > 刷入资源模块、在 LSPosed 启用本模块（勾选全部 7 个默认推荐作用域）并在 KernelSU 授予 Root 权限后，重启设备即可生效。

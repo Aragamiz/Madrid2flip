@@ -591,22 +591,6 @@ public final class UnfoldOuterDisplayHook {
         }
     }
 
-    private static boolean isDisplayOn(Context ctx, int displayId) {
-        if (ctx == null) {
-            return false;
-        }
-        try {
-            android.hardware.display.DisplayManager dm =
-                    (android.hardware.display.DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
-            if (dm != null) {
-                android.view.Display d = dm.getDisplay(displayId);
-                return d != null && d.getState() == android.view.Display.STATE_ON;
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
     private static void toggleRearScreenIfUnfolded(String reason) {
         Object service = sDeviceStateService;
         if (service == null) {
@@ -643,15 +627,10 @@ public final class UnfoldOuterDisplayHook {
                 }
                 return;
             }
-            boolean rearOn = isDisplayOn(sSystemContext, 1);
-            boolean innerOn = isDisplayOn(sSystemContext, 0);
-            if (committedId == 5 && rearOn) {
+            if (committedId == 5) {
                 cancelRearState(reason);
                 notifyBackTapFeedback(false);
             } else {
-                // 内屏模式开启背屏时，若背屏已熄灭且内屏未点亮（或处于 state=5 息屏状态），双击指纹键重新打开背屏
-                XposedBridge.log(TAG + ": toggleRearScreenIfUnfolded -> re-open rear (committed=" + committedId
-                        + ", rearOn=" + rearOn + ", innerOn=" + innerOn + ", reason=" + reason + ")");
                 enterRearState(reason);
                 notifyBackTapFeedback(true);
             }
@@ -1215,6 +1194,7 @@ public final class UnfoldOuterDisplayHook {
                     Intent launch = new Intent();
                     launch.setComponent(new ComponentName(PKG_SUBSCREEN, CLS_SUBSCREEN_LAUNCHER));
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    launch.putExtra(EXTRA_HALF_OPEN, sCurrentBaseState == 2);
                     ActivityOptions opts = ActivityOptions.makeBasic();
                     opts.setLaunchDisplayId(1);
                     ctx.startActivity(launch, opts.toBundle());

@@ -1,18 +1,18 @@
 # Madrid2flip（小米 18 背屏移植模块）
 
-面向 **Xiaomi MIX Flip 2 (`bixi`, HyperOS 4 / Android 17)** 的独立 Xposed 模块，将小米 18 (`madrid`) 背屏中心（`com.xiaomi.subscreencenter`）移植到 MIX Flip 2 外屏运行。
+面向 **Xiaomi MIX Flip 2 (`bixi`, HyperOS 4 / Android 17)** 的独立 Xposed 模块，将小米 18 (`madrid`) 背屏中心（`com.xiaomi.subscreencenter`）完整移植到 MIX Flip 2 外屏运行。
 
 > **前置依赖（配套系统资源模块）**
-> 仅安装 LSPosed 模块无法点亮小米 18 背屏，请先在 KernelSU / Magisk 中刷入配套的小米 18 背屏系统资源模块（`madrid_subscreen_port_v1.0.0.zip`，用于挂载 `/product/app/subscreencenter`、`/product/media/rearscreen`、`/product/etc/precust_theme/theme/.data`），并授予本应用 Root 权限。安装包与配套资源模块均可在 [Releases 页面](https://github.com/Aragamiz/Madrid2flip/releases) 直接下载；本仓库源码仅包含 Xposed 适配模块本身。
+> 仅安装 LSPosed 模块无法点亮小米 18 背屏，请先在 KernelSU / Magisk 中刷入配套的小米 18 背屏系统资源模块（`madrid_subscreen_port_v1.0.1.zip`，用于挂载 `/product/app/subscreencenter`、`/product/media/rearscreen`、`/product/etc/precust_theme/theme/.data`），并授予本应用 Root 权限。安装包与配套资源模块均可在 [Releases 页面](https://github.com/Aragamiz/Madrid2flip/releases) 直接下载；本仓库源码仅包含 Xposed 适配模块本身。
 >
-> **挂载环境提示**：测试环境中使用 **Magic Mount RS** 与 **Zygisk Next** 挂载背屏附加资源模块；如果刷入后仍提示未检测到 KSU 背屏模块，请依次检查 **Magic Mount RS**、**Zygisk Next** 与 **小米 18 背屏资源模块（`madrid_subscreen_port_v1.0.0.zip`）** 这三个模块是否正常安装并启用。
+> **挂载环境提示**：KernelSU 环境下必须先安装并启用 **Magic Mount RS**（或 `meta-overlayfs`）元模块与 **Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip`；`v1.0.1` 刷入脚本已内置元模块检测与用户版残留自动清理。
 
-## 核心特性（v2.0.0）
+## 核心特性（v2.0.3）
 
 - **多场景自由唤起与退出**
   - **指纹键轻拍两下**：支持展开态、半展开态以及合盖解锁进外屏桌面后轻拍两下侧边指纹键快速开关小米 18 背屏（支持系统快捷手势原生菜单注入与开机防重置持久化）；
   - **展开 / 半折桌钟 / 弯折支架模式**：支持展开自动开启、半折（`~90°`）自动开启、控制中心「小米18背屏」快捷磁贴；新增 **弯折支架模式**（半展开时自动熄灭内屏、只亮背屏当桌面支架展示壁纸，展开/合盖/关闭开关立即恢复内屏）；
-  - **多种退出方式**：合盖背屏支持「直接息屏直达 AOD（默认，零闪屏）」「回原厂锁屏」「回外屏桌面」三档退出，双击毛玻璃空白区亦可快速退出。
+  - **多种退出与双击隔离保护**：合盖背屏支持「直接息屏直达 AOD（默认，零闪屏）」「回原厂锁屏」「回外屏桌面」三档退出；新增 **「双击背屏关闭/息屏」开关** 与 **原生 `goToSleep` 隔离**（展开态双击仅关闭背屏、不再连带锁死内屏，也可彻底关闭双击息屏防误触）。
 - **显示、视口与动效适配**
   - **双摄对齐半屏 ↔ 原厂全屏视口无缝切换**：默认按 MIX Flip 2 双摄挖孔精准对齐 `1208×738` 背屏视口，下半屏可选纯黑 OLED 熄灭或实时 `PixelCopy` 采样毛玻璃延展背板（支持首帧磁盘缓存与 `TransitionDrawable` 交叉淡化）；开启「背屏全屏模式（原厂视口）」可满铺 `1208×1392` 展示自定义照片/视频壁纸，切换自动重载并带平滑淡入淡出动画；
   - **翻转 / 弯折双摄避让三档可选**：支持重力 `0°/180°` 倒置旋转与半折自动固定摄像头朝下、内容朝上，提供「贴左避让」「居中满幅」「关闭翻转」三档避让方式；
@@ -21,22 +21,27 @@
   - **半屏 / 全屏双分区与真实比例预览**：官方「相册轮播」「壁纸与签名」拆分为 **半屏**（`1208×738` 预览裁切）与 **全屏**（`1208×1392` 预览裁切）两组独立模块，选图调图所见即所得；
   - **解锁视频与 Live 实况图 + 四档播放模式**：解锁官方相册选择器直接选择图片、视频与 Live 动图，模块内提供「循环」「点击重播」「亮屏一次」「仅播一次」四档播放模式；
   - **原厂体验修复**：独立后置光感自动亮度（5 档精细倍率 + 亮度上限保护）、解锁 AI 应用卡社区广场与 Lumi 语音对话、自动隐藏 Flip 2 硬件不支持的「背屏息屏显示」与「背屏截屏」入口、官方新手引导左滑相机步骤支持轻点直接跳过。
+- **环境自检与一键诊断**
+  - **全链路开机/启动自检**：自动检测 **Zygisk Next**、KernelSU 元模块（`Magic Mount RS` / `meta-overlayfs`）、用户版 `com.xiaomi.subscreencenter` 残留（支持一键卸载清理）、`/product/media/rearscreen` 资源挂载及 Root 授权状态并弹窗引导修复；
+  - **一键导出调试日志**：控制面板底部提供「一键导出调试日志」与「实时环境诊断」，可将系统信息、KSU 模块、`madrid_*` 配置、LSPosed 与 `logcat` 触摸调度日志导出到 `/sdcard/Download/`。
 
 ## 安装与使用步骤
 
-1. 先在 **KernelSU / Magisk** 中安装并启用 **Magic Mount RS** 与 **Zygisk Next**，确认生效后再刷入 `madrid_subscreen_port_v1.0.0.zip` 并重启手机；
-2. 安装本模块 APK（`io.github.aragamiz.madrid2flip_v2.0.0.apk`），在 **LSPosed** 中启用并**务必勾选下方全部 7 个推荐作用域（尤其是 `com.xiaomi.subscreencenter`）**；
+1. 先在 **KernelSU / Magisk** 中安装并启用 **Magic Mount RS**（或 `meta-overlayfs`）与 **Zygisk Next**，确认生效后再刷入 **`madrid_subscreen_port_v1.0.1.zip`** 并重启手机；
+2. 安装本模块 APK（`io.github.aragamiz.madrid2flip_v2.0.3.apk`），在 **LSPosed** 中启用并**务必勾选下方全部 7 个推荐作用域（尤其是 `com.xiaomi.subscreencenter`）**；
 3. 在 **KernelSU** 超级用户列表中授予「Madrid(小米18)背屏移植flip2」Root 权限，重启一次手机使 `system_server` Hook 生效；
-4. 打开模块 App，顶部状态横幅实时同步引擎/背屏状态、半屏/全屏视口、背面触摸状态及背面光感与接近传感器状态（缺少 KSU 模块或 Root 权限时会自动弹窗引导），通过「背屏引擎开关」「背屏显示开关」即可随时启停；在「系统设置 → 个性背屏」即可自定义半屏/全屏相册轮播、签名、萌宠与 AI 应用卡。
+4. 打开模块 App，顶部状态横幅实时同步引擎/背屏状态、半屏/全屏视口、背面触摸状态及背面光感与接近传感器状态（缺少依赖或权限时会自动弹窗引导），通过「背屏引擎开关」「背屏显示开关」即可随时启停；在「系统设置 → 个性背屏」即可自定义半屏/全屏相册轮播、签名、萌宠与 AI 应用卡。
 
 ## 常见问题排查（必看）
 
 - **提示未检测到 KSU 背屏模块 / 系统里找不到 `com.xiaomi.subscreencenter`**：
-  - 必须**先安装并启用 Magic Mount RS 与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.0.zip` 并重启；
-  - 如果此前是先刷了背屏资源模块、后装的 Magic Mount RS，可能导致模块目录软链结构异常而未被挂载，请在保持 Magic Mount RS 启用状态下**卸载并重新刷入 `madrid_subscreen_port_v1.0.0.zip`**，再重启手机。
-- **已挂载背屏模块，但开启背屏瞬间闪退 / 无画面（`LoadedApk` / `Resources.getConfiguration()` 空指针）**：
-  - 通常是 **LSPosed 漏勾了 `com.xiaomi.subscreencenter`** 所致：Zygisk Next 会对不在 LSPosed 作用域内的应用执行卸载（`umount`），把 `com.xiaomi.subscreencenter` 自身挂载的 APK 卸掉导致启动秒崩；
-  - 解决方法：在 **LSPosed 中勾选 `com.xiaomi.subscreencenter`** 并重启；若同时安装了月虹隐藏（`YH_YC`）、悲伤压缩包（`bszip`）等环境隐藏模块，也请将 `com.xiaomi.subscreencenter` 从隐藏/卸载列表中放行（或在 KernelSU 超级用户中为 `com.xiaomi.subscreencenter` 关闭「卸载模块」）。
+  - 必须**先安装并启用 Magic Mount RS（或 `meta-overlayfs`）与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip` 并重启；
+  - 如果此前手动安装过用户版 `com.xiaomi.subscreencenter` APK（位于 `/data/app/`），会遮蔽系统挂载版导致白屏无权限；`madrid_subscreen_port_v1.0.1.zip` 与模块自检均已支持自动清理用户版残留，清理后重启即可。
+- **已挂载背屏模块，但开启背屏瞬间闪退 / 白屏 / 触摸锁定无效**：
+  - 通常是 **LSPosed 漏勾了 `com.xiaomi.subscreencenter`** 所致：Zygisk Next 会对不在 LSPosed 作用域内的应用执行卸载（`umount`），或清理/重装包后 LSPosed 会自动取消其勾选；
+  - 解决方法：在 **LSPosed 中勾选 `com.xiaomi.subscreencenter`**（如列表隐藏了系统应用请先开启“显示系统应用”）并重启；若同时安装了月虹隐藏（`YH_YC`）、悲伤压缩包（`bszip`）等环境隐藏模块，也请将 `com.xiaomi.subscreencenter` 从隐藏/卸载列表中放行（或在 KernelSU 超级用户中为 `com.xiaomi.subscreencenter` 关闭「卸载模块」）。
+- **开启后半边黑屏/被侧边栏遮挡、或「背屏触摸锁定」仍能点到右侧按钮**：
+  - 请检查是否同时启用了其他外屏悬浮侧栏/小部件模块（如 `FlipDuo` 等在 `SystemUI` 叠加顶层悬浮窗的模块），这类顶层悬浮层会遮挡背屏视口并绕过背屏中心的触摸锁定，建议停用冲突模块后重启。
 
 ## 推荐作用域（LSPosed）
 

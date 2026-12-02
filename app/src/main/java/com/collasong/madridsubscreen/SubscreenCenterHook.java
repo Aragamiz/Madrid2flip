@@ -428,7 +428,7 @@ public final class SubscreenCenterHook {
                             sTouchDownY = ev.getRawY();
                             sTouchDownTime = System.currentTimeMillis();
                             resetIdleTimeout(act);
-                            if (inBlankArea) {
+                            if (inBlankArea && isDoubleTapSleepEnabled(act)) {
                                 long now = System.currentTimeMillis();
                                 if (now - sLastBlackTapTime <= 400L) {
                                     sLastBlackTapTime = 0L;
@@ -451,14 +451,16 @@ public final class SubscreenCenterHook {
             installRearWindowTouchable(cl);
             installRearVideoLoop(cl);
             installGuidePanelHook(cl);
+            installRearSleepGuard(cl);
 
-            XposedBridge.log(TAG + ": camera-aligned viewport + black-area double-tap exit + burn-in shift + touch-lock + video-loop armed");
+            XposedBridge.log(TAG + ": camera-aligned viewport + black-area double-tap exit + sleep-guard + burn-in shift + touch-lock + video-loop armed");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": hook Activity viewport failed: " + t);
-            // 触摸/视口 hook 失败时仍要保证背屏锁定与壁纸循环可用（其内部逐项 try-catch）
+            // 触摸/视口 hook 失败时仍要保证背屏锁定、息屏隔离与壁纸循环可用（其内部逐项 try-catch）
             installRearTouchLock(cl);
             installRearWindowTouchable(cl);
             installRearVideoLoop(cl);
+            installRearSleepGuard(cl);
         }
     }
 
@@ -493,6 +495,29 @@ public final class SubscreenCenterHook {
      * 都在它内部消费），只在父类 Activity 上 Hook 会等到 super 调用时才触发，此时手势早已生效。
      * 因此必须直接 Hook 子类方法，才能在事件进入视图树之前把它吞掉。
      */
+    private static volatile long sLastTouchDebugLogMs = 0L;
+
+    private static void logTouchDebug(Activity act, String source, boolean swallowed) {
+        long now = System.currentTimeMillis();
+        if (now - sLastTouchDebugLogMs < 1500L) {
+            return;
+        }
+        sLastTouchDebugLogMs = now;
+        int dispId = -1;
+        try {
+            if (act != null && act.getDisplay() != null) {
+                dispId = act.getDisplay().getDisplayId();
+            }
+        } catch (Throwable ignored) {
+        }
+        XposedBridge.log(TAG + ": [DEBUG] " + source
+                + " cls=" + (act != null ? act.getClass().getSimpleName() : "null")
+                + " displayId=" + dispId
+                + " rearDisplay=" + isRearDisplay(act)
+                + " touchLocked=" + isRearTouchLocked(act)
+                + " swallowed=" + swallowed);
+    }
+
     private static void installRearTouchLock(ClassLoader cl) {
         try {
             Class<?> launcherCls = XposedHelpers.findClass("com.xiaomi.subscreencenter.SubScreenLauncher", cl);
@@ -505,7 +530,9 @@ public final class SubscreenCenterHook {
                     }
                     // 仅在「内屏展开 + 外屏作为背屏显示（displayId=1）」时拦截；
                     // 合盖后 SubScreenLauncher 回到 display 0 作为主外屏，必须保持可触摸。
-                    if (isRearDisplay(act) && isRearTouchLocked(act)) {
+                    boolean swallow = isRearDisplay(act) && isRearTouchLocked(act);
+                    logTouchDebug(act, "SubScreenLauncher.dispatchTouchEvent", swallow);
+                    if (swallow) {
                         param.setResult(Boolean.TRUE);
                     }
                 }
@@ -524,7 +551,9 @@ public final class SubscreenCenterHook {
                     if (act == null || !isSubScreenActivity(act.getClass().getName())) {
                         return;
                     }
-                    if (isRearDisplay(act) && isRearTouchLocked(act)) {
+                    boolean swallow = isRearDisplay(act) && isRearTouchLocked(act);
+                    logTouchDebug(act, "Activity.dispatchTouchEvent", swallow);
+                    if (swallow) {
                         param.setResult(Boolean.TRUE);
                     }
                 }
@@ -1228,6 +1257,83 @@ public final class SubscreenCenterHook {
                     && act.getIntent().getBooleanExtra(UnfoldOuterDisplayHook.EXTRA_FOLDED_MODE, false);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static volatile long sLastSleepInterceptMs = 0L;
+
+    private static boolean isDoubleTapSleepEnabled(Context ctx) {
+        if (ctx == null) {
+            return true;
+        }
+        try {
+            return Settings.Global.getInt(ctx.getContentResolver(),
+                    UnfoldOuterDisplayHook.KEY_REAR_DOUBLE_TAP_SLEEP, 1) == 1;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * 拦截背屏中心（com.xiaomi.subscreencenter）内部发起的 PowerManager.goToSleep：
+     * 1. 在 MIX Flip 2 上，原生 goToSleep 会把整个设备（包含内屏）一起息屏锁屏；
+     * 2. 统一阻断原生 goToSleep，并根据「双击背屏关闭/息屏」开关决定：
+     *    - 关闭(0)：彻底拦截，不锁背屏也不锁内屏；
+     *    - 开启(1)：改发 ACTION_EXIT_REAR_SCREEN（展开态仅关闭背屏、保持内屏常亮不锁；合盖态按用户退屏策略处理）。
+     */
+    private static void installRearSleepGuard(ClassLoader cl) {
+        XC_MethodHook sleepGuardHook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                // 始终拦截背屏中心对 PowerManager.goToSleep 的直接调用，防止连带锁内屏
+                param.setResult(null);
+
+                Activity act = sTrackedActivityRef != null ? sTrackedActivityRef.get() : null;
+                if (act != null && "com.xiaomi.subscreencenter.guide.GuideActivity".equals(act.getClass().getName())) {
+                    XposedBridge.log(TAG + ": suppressed PowerManager.goToSleep inside GuideActivity");
+                    return;
+                }
+
+                Context ctx = act != null ? act.getApplicationContext() : null;
+                if (ctx == null) {
+                    try {
+                        ctx = android.app.ActivityThread.currentApplication();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!isDoubleTapSleepEnabled(ctx)) {
+                    XposedBridge.log(TAG + ": suppressed PowerManager.goToSleep (double-tap sleep disabled)");
+                    return;
+                }
+
+                long now = System.currentTimeMillis();
+                if (now - sLastSleepInterceptMs < 500L) {
+                    return;
+                }
+                sLastSleepInterceptMs = now;
+                XposedBridge.log(TAG + ": intercepted PowerManager.goToSleep -> ACTION_EXIT_REAR_SCREEN (inner screen stays awake)");
+                if (ctx != null) {
+                    try {
+                        ctx.sendBroadcast(new Intent(UnfoldOuterDisplayHook.ACTION_EXIT_REAR_SCREEN));
+                    } catch (Throwable t) {
+                        XposedBridge.log(TAG + ": send ACTION_EXIT_REAR_SCREEN failed: " + t);
+                    }
+                }
+            }
+        };
+
+        try {
+            XposedBridge.hookAllMethods(android.os.PowerManager.class, "goToSleep", sleepGuardHook);
+            XposedBridge.log(TAG + ": hooked PowerManager.goToSleep for rear-only sleep isolation");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": hook PowerManager.goToSleep failed: " + t);
+        }
+        try {
+            Class<?> proxyCls = XposedHelpers.findClassIfExists("android.os.IPowerManager$Stub$Proxy", cl);
+            if (proxyCls != null) {
+                XposedBridge.hookAllMethods(proxyCls, "goToSleep", sleepGuardHook);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

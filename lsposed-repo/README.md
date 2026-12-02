@@ -2,19 +2,20 @@
 
 面向 **Xiaomi MIX Flip 2 (`bixi`, HyperOS 4 / Android 17)** 的独立 Xposed 模块，将小米 18 (`madrid`) 背屏中心（动态壁纸、AI 应用卡、Lumi 语音陪伴、相册轮播与个性签名）完整移植到 MIX Flip 2 外屏运行。
 
-## 主要功能（v2.0.0）
+## 主要功能（v2.0.3）
 
 - **多场景唤起与双开关控制**：支持合盖/展开/半折轻拍两下指纹键、轻敲背面、控制中心快捷磁贴开关背屏；App 内置「背屏引擎开关」「背屏显示开关」与实时状态横幅（同步半屏/全屏视口、触摸锁定、背面光感 lux 与接近传感器状态）；
 - **弯折支架模式**：半展开时自动熄灭内屏、只亮背屏当桌面支架展示壁纸，展开/合盖立即恢复内屏；
+- **双击息屏隔离与开关**：拦截背屏中心原生 `PowerManager.goToSleep()` 防止展开态双击背屏连带锁死内屏，并新增「双击背屏关闭/息屏」开关支持彻底禁用防误触；
 - **半屏双摄对齐 ↔ 原厂全屏视口**：支持 `1208×738`（含实时 GPU 毛玻璃延展背板）与 `1208×1392` 全屏视口无缝切换（带平滑淡入淡出），以及三档翻转/弯折双摄避让；
 - **官方背屏个性化增强**：官方「相册轮播」「壁纸与签名」拆分为半屏/全屏两组独立分区（全屏区按 `1208×1392` 真实比例预览裁切）；解锁直接选择图片、视频与 Live 实况图，支持四档播放模式（循环 / 点击重播 / 亮屏一次 / 仅播一次）；自动隐藏 Flip 2 不支持的背屏息屏显示与背屏截屏入口，官方引导左滑相机步骤可轻点跳过；
-- **防误触与屏幕保护**：背屏触摸锁定（WMS 层防抢占焦点不收起内屏输入法）、独立后置光感自动亮度与上限保护、后置接近原始流（`33171124`）贴桌自动息屏、三档防烧屏位移、AI 应用卡社区下载与 Lumi 语音对话。
+- **防误触、屏幕保护与一键诊断**：背屏触摸锁定（WMS 层防抢占焦点不收起内屏输入法）、独立后置光感自动亮度与上限保护、后置接近原始流（`33171124`）贴桌自动息屏、三档防烧屏位移、AI 应用卡社区下载与 Lumi 语音对话；内置环境自检（Zygisk Next / 元模块 / 用户版残留清理）与一键导出调试日志。
 
-> **前置依赖**：需配合小米 18 背屏中心系统资源 KSU / Magisk 模块（`madrid_subscreen_port_v1.0.0.zip`）使用，请前往源码仓库 Releases 下载刷入：
+> **前置依赖**：需配合小米 18 背屏中心系统资源 KSU / Magisk 模块（`madrid_subscreen_port_v1.0.1.zip`）使用，请前往源码仓库 Releases 下载刷入：
 > https://github.com/Aragamiz/Madrid2flip/releases
 >
 > **挂载环境与排查提示**：
-> - 测试环境使用 **Magic Mount RS** 与 **Zygisk Next** 挂载背屏附加资源模块；请**先安装并启用 Magic Mount RS 与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.0.zip` 并重启（若安装顺序相反导致提示无 KSU 背屏模块，请在 Magic Mount RS 启用状态下卸载重刷 `madrid_subscreen_port_v1.0.0.zip` 并重启）。
-> - **务必在 LSPosed 作用域中勾选 `com.xiaomi.subscreencenter`** 并重启！漏勾会导致 Zygisk Next 对其执行 `umount` 卸载自身 APK 而启动秒崩；如使用月虹隐藏（`YH_YC`）/ 悲伤压缩包（`bszip`）等环境隐藏模块，也请对 `com.xiaomi.subscreencenter` 放行。
+> - KernelSU 环境下请**先安装并启用 Magic Mount RS（或 `meta-overlayfs`）与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip` 并重启（`v1.0.1` 已内置元模块检测与 `/data/app/` 用户版残留自动清理）。
+> - **务必在 LSPosed 作用域中勾选 `com.xiaomi.subscreencenter`** 并重启！漏勾会导致 Zygisk Next 对其执行 `umount` 卸载自身 APK，或导致触摸锁定与视口适配不生效；同时避免与 FlipDuo 等外屏顶层悬浮侧栏模块同时启用。
 >
 > 刷入资源模块、在 LSPosed 启用本模块（勾选全部 7 个默认推荐作用域）并在 KernelSU 授予 Root 权限后，重启设备即可生效。

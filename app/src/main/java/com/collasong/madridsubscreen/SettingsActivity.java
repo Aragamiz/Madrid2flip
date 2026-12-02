@@ -106,7 +106,12 @@ public class SettingsActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v2.0.0 · 小米 18 背屏中心 (OS4.0.31.0) · MIX Flip 2 专用");
+        String verName = "2.0.1";
+        try {
+            verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        subtitle.setText("v" + verName + " · 小米 18 背屏中心 (OS4.0.31.0) · MIX Flip 2 专用");
         subtitle.setTextSize(13);
         subtitle.setTextColor(cSub);
         subtitle.setPadding(0, dp(4), 0, dp(14));
@@ -225,6 +230,17 @@ public class SettingsActivity extends Activity {
                 (b, checked) -> {
                     runRootCmd("settings put global " + UnfoldOuterDisplayHook.KEY_FOLDED_FINGERPRINT_REAR + " " + (checked ? "1" : "0"));
                     toast(checked ? "已开启合盖轻拍指纹键背屏" : "已关闭合盖轻拍指纹键背屏");
+                });
+
+        addDivider(gestureCard);
+
+        addSwitchRow(gestureCard,
+                "双击背屏关闭/息屏",
+                "开启后双击背屏画面或下方空白区仅关闭背屏（展开态不再连带锁内屏）；关闭后彻底禁用双击息屏，防止误触",
+                getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_DOUBLE_TAP_SLEEP, 1) == 1,
+                (b, checked) -> {
+                    runRootCmd("settings put global " + UnfoldOuterDisplayHook.KEY_REAR_DOUBLE_TAP_SLEEP + " " + (checked ? "1" : "0"));
+                    toast(checked ? "已开启双击背屏关闭（仅关背屏不锁内屏）" : "已关闭双击背屏息屏");
                 });
 
         addDivider(gestureCard);
@@ -514,6 +530,22 @@ public class SettingsActivity extends Activity {
                 getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_TABLE_OFF, 1) == 1,
                 (b, checked) -> runRootCmd("settings put global " + UnfoldOuterDisplayHook.KEY_REAR_TABLE_OFF + " " + (checked ? "1" : "0")));
 
+        // 7. 调试与日志导出卡片
+        addSectionTitle(root, "调试与日志");
+        LinearLayout debugCard = roundedCard(root, cCard, cStroke, 18, 16);
+        TextView dbgDesc = new TextView(this);
+        dbgDesc.setText("遇到异常（如触控锁定失效、白屏或未生效）时，可一键导出系统/LSPosed/触摸调度日志到 Download 目录发给开发者排查");
+        dbgDesc.setTextSize(12);
+        dbgDesc.setTextColor(cSub);
+        dbgDesc.setPadding(0, 0, 0, dp(10));
+        debugCard.addView(dbgDesc);
+
+        LinearLayout dbgRow = new LinearLayout(this);
+        dbgRow.setOrientation(LinearLayout.HORIZONTAL);
+        addPillButton(dbgRow, "一键导出调试日志", cAccent, Color.WHITE, 0, dp(6), this::exportDebugLogs);
+        addPillButton(dbgRow, "实时环境诊断", cAccentSoft, cAccent, dp(6), 0, this::showLiveDiagnostics);
+        debugCard.addView(dbgRow);
+
         // 底部提示
         TextView foot = new TextView(this);
         foot.setText("提示：也可在控制中心编辑添加「小米18背屏」磁贴一键开关；支持三档防烧屏位移、弯折支架模式与官方背屏个性化（半屏/全屏相册轮播与签名、视频/Live图）。");
@@ -696,50 +728,105 @@ public class SettingsActivity extends Activity {
         statusDetail.setText("视口：" + viewportText + " · 触摸：" + touchText + "\n背面光感：" + alsText + " · 背面接近：" + proxText);
     }
 
-    /** 检测是否缺少配套 KSU 资源模块（com.xiaomi.subscreencenter）或缺少 Root 权限，弹窗引导安装与授权。 */
+    /** 检测是否缺少配套 KSU 资源模块（系统版 com.xiaomi.subscreencenter 与 /product/media/rearscreen）、元模块或 Root 权限，弹窗引导修复。 */
     private void checkEnvironmentAndGuide() {
         new Thread(() -> {
-            boolean hasSubscreenPkg = false;
+            boolean missingSubscreenPkg = false;
+            boolean subscreenIsUserApp = false;
             try {
-                getPackageManager().getPackageInfo("com.xiaomi.subscreencenter", 0);
-                hasSubscreenPkg = true;
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo("com.xiaomi.subscreencenter", 0);
+                android.content.pm.ApplicationInfo ai = pi != null ? pi.applicationInfo : null;
+                boolean isSystem = ai != null && ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+                String srcDir = ai != null && ai.sourceDir != null ? ai.sourceDir : "";
+                if (!isSystem || srcDir.startsWith("/data/app/")) {
+                    subscreenIsUserApp = true;
+                }
             } catch (Throwable ignored) {
+                missingSubscreenPkg = true;
             }
+            boolean missingRearAssets = !new java.io.File("/product/media/rearscreen").isDirectory();
             boolean hasRoot = false;
             try {
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
                 hasRoot = (p.waitFor() == 0);
             } catch (Throwable ignored) {
             }
-            if (!hasSubscreenPkg || !hasRoot) {
-                final boolean missingKsu = !hasSubscreenPkg;
-                final boolean missingRoot = !hasRoot;
-                runOnUiThread(() -> showSetupGuideDialog(missingKsu, missingRoot));
+            boolean missingMetamodule = false;
+            boolean missingZygisk = false;
+            if (hasRoot) {
+                if (missingSubscreenPkg || subscreenIsUserApp || missingRearAssets) {
+                    try {
+                        Process p = Runtime.getRuntime().exec(new String[]{
+                                "su", "-c",
+                                "[ -d /data/adb/ksu ] && [ ! -e /data/adb/metamodule ] && [ ! -d /data/adb/modules/magic_mount_rs ] && [ ! -d /data/adb/modules/meta-overlayfs ]"
+                        });
+                        missingMetamodule = (p.waitFor() == 0);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    Process p = Runtime.getRuntime().exec(new String[]{
+                            "su", "-c",
+                            "[ -d /data/adb/ksu ] && [ ! -d /data/adb/modules/zygisksu ] && [ ! -d /data/adb/modules/rezygisk ] && [ ! -d /data/adb/modules/neozygisk ]"
+                    });
+                    missingZygisk = (p.waitFor() == 0);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (missingSubscreenPkg || subscreenIsUserApp || missingRearAssets || missingMetamodule || missingZygisk || !hasRoot) {
+                final boolean fMissingPkg = missingSubscreenPkg;
+                final boolean fUserApp = subscreenIsUserApp;
+                final boolean fMissingAssets = missingRearAssets;
+                final boolean fMissingMeta = missingMetamodule;
+                final boolean fMissingZygisk = missingZygisk;
+                final boolean fMissingRoot = !hasRoot;
+                runOnUiThread(() -> showSetupGuideDialog(fMissingPkg, fUserApp, fMissingAssets, fMissingMeta, fMissingZygisk, fMissingRoot));
             }
         }).start();
     }
 
-    private void showSetupGuideDialog(boolean missingKsu, boolean missingRoot) {
+    private void showSetupGuideDialog(boolean missingPkg, boolean subscreenIsUserApp,
+                                      boolean missingRearAssets, boolean missingMetamodule,
+                                      boolean missingZygisk, boolean missingRoot) {
         if (isFinishing() || isDestroyed()) {
             return;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("检测到当前环境尚未配置完整：\n\n");
-        if (missingKsu) {
-            sb.append("1. 未检测到小米 18 背屏中心（com.xiaomi.subscreencenter）\n")
-              .append("   仅安装 LSPosed 模块无法点亮小米 18 背屏，请先在 KernelSU / Magisk 中刷入配套资源模块 madrid_subscreen_port_v1.0.0.zip 并重启手机。\n\n");
+        sb.append("检测到当前环境存在以下问题（可能导致背屏白屏或无法启用）：\n\n");
+        int idx = 1;
+        if (missingZygisk) {
+            sb.append(idx++).append(". 未检测到 Zygisk Next（KernelSU 运行 LSPosed 必需）\n")
+              .append("   请先在 KernelSU 中安装 Zygisk Next 模块（或 ReZygisk）并重启手机，再安装启用 LSPosed 与本模块。\n\n");
+        }
+        if (missingMetamodule) {
+            sb.append(idx++).append(". 未检测到 KernelSU 元模块（magic_mount_rs / meta-overlayfs）\n")
+              .append("   新版 KernelSU 必须先安装挂载元模块，否则刷入资源模块后 /product 下的背屏中心和素材不会生效。\n\n");
+        }
+        if (missingPkg) {
+            sb.append(idx++).append(". 未检测到小米 18 背屏中心（com.xiaomi.subscreencenter）\n")
+              .append("   请在 KernelSU / Magisk 中刷入配套资源模块 madrid_subscreen_port_v1.0.1.zip 并重启手机。\n\n");
+        } else if (subscreenIsUserApp) {
+            sb.append(idx++).append(". 小米 18 背屏中心被装成了普通用户应用（位于 /data/app/）\n")
+              .append("   普通用户安装缺少系统权限且会遮蔽模块挂载版，导致白屏。请卸载用户版背屏中心，确认已安装 KSU 元模块与 madrid_subscreen_port_v1.0.1.zip 后重启。\n\n");
+        }
+        if (missingRearAssets) {
+            sb.append(idx++).append(". 未挂载背屏资源目录（/product/media/rearscreen 缺失）\n")
+              .append("   请确认已安装元模块（magic_mount_rs 或 meta-overlayfs）及 madrid_subscreen_port_v1.0.1.zip 并重启手机。\n\n");
         }
         if (missingRoot) {
-            sb.append(missingKsu ? "2. " : "1. ")
-              .append("未授予本应用 Root 权限\n")
+            sb.append(idx++).append(". 未授予本应用 Root 权限\n")
               .append("   请在 KernelSU 超级用户列表中为「Madrid(小米18)背屏移植flip2」开启 Root 授权，以确保快捷键绑定、全屏/半屏切换与背屏启停正常工作。");
         }
         android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
-                .setTitle("环境安装与权限引导")
+                .setTitle("环境自检与修复引导")
                 .setMessage(sb.toString().trim())
                 .setPositiveButton("我知道了", null);
         if (missingRoot) {
             b.setNeutralButton("申请 Root 权限", (d, w) -> runRootCmd("id", () -> toast("Root 权限已就绪")));
+        } else if (subscreenIsUserApp) {
+            b.setNeutralButton("清理用户版背屏中心", (d, w) -> runRootCmd(
+                    "pm uninstall com.xiaomi.subscreencenter || pm uninstall --user 0 com.xiaomi.subscreencenter",
+                    () -> toast("已清理用户版背屏中心，请重启手机生效")));
         }
         try {
             b.show();
@@ -1013,6 +1100,137 @@ public class SettingsActivity extends Activity {
                 runOnUiThread(() -> toast("需要 root 权限才能生效，请在 KernelSU 中授权本应用"));
             }
         }).start();
+    }
+
+    private void exportDebugLogs() {
+        toast("正在收集调试日志，请稍候...");
+        new Thread(() -> {
+            String ts = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            String outPath = "/sdcard/Download/madrid2flip_debug_" + ts + ".log";
+            StringBuilder summary = new StringBuilder();
+            summary.append("Madrid2flip Debug Report @ ").append(ts).append("\n");
+            summary.append("Model=").append(Build.MODEL).append(" Device=").append(Build.DEVICE)
+                   .append(" SDK=").append(Build.VERSION.SDK_INT).append("\n");
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo("com.xiaomi.subscreencenter", 0);
+                boolean isSys = pi.applicationInfo != null
+                        && ((pi.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+                summary.append("SubscreenCenter=").append(pi.versionName)
+                       .append(" isSystem=").append(isSys)
+                       .append(" src=").append(pi.applicationInfo != null ? pi.applicationInfo.sourceDir : "null").append("\n");
+            } catch (Throwable t) {
+                summary.append("SubscreenCenter=MISSING(").append(t.getMessage()).append(")\n");
+            }
+            summary.append("RearAssetsDir=").append(new java.io.File("/product/media/rearscreen").isDirectory()).append("\n");
+            summary.append("RearDisplayOn=").append(isRearDisplayOn())
+                   .append(" TouchLock=").append(getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_TOUCH_LOCK, 0))
+                   .append(" DoubleTapSleep=").append(getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_DOUBLE_TAP_SLEEP, 1))
+                   .append("\n");
+
+            String script =
+                    "{ echo '=== SUMMARY ==='; "
+                    + "printf '%s' " + shellQuote(summary.toString()) + "; "
+                    + "echo '=== OS ==='; getprop ro.mi.os.version.name; getprop ro.build.version.incremental; "
+                    + "echo '=== KSU ==='; ls -la /data/adb/metamodule /data/adb/modules/ 2>&1; "
+                    + "echo '=== SETTINGS ==='; settings list global | grep madrid; settings get system fingerprint_double_tap; "
+                    + "echo '=== LSPD_MADRID ==='; grep -iE 'MadridSubscreen|subscreencenter|flipduo' /data/adb/lspd/log/modules_*.log 2>/dev/null | tail -n 150; "
+                    + "echo '=== LOGCAT ==='; logcat -d | grep -iE 'MadridSubscreen|SubScreenCenter|SubScreenLog|InputDispatcher|goToSleep|flipduo' | tail -n 200; "
+                    + "} > " + outPath + " 2>&1";
+
+            boolean ok = false;
+            String errMsg = "";
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+                int code = p.waitFor();
+                ok = (code == 0 && new java.io.File(outPath).exists());
+                if (!ok) {
+                    errMsg = "exitCode=" + code;
+                }
+            } catch (Throwable t) {
+                errMsg = t.getMessage();
+            }
+
+            final boolean fOk = ok;
+            final String fErr = errMsg;
+            final String fSummary = summary.toString();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (fOk) {
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("调试日志已导出")
+                            .setMessage("文件位置：\n" + outPath + "\n\n核心摘要：\n" + fSummary + "\n请将此文件发送给开发者分析。")
+                            .setPositiveButton("确定", null)
+                            .setNeutralButton("复制路径", (d, w) -> {
+                                try {
+                                    android.content.ClipboardManager cm =
+                                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                    if (cm != null) {
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("log_path", outPath));
+                                        toast("已复制路径");
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            })
+                            .show();
+                } else {
+                    toast("导出失败（需要 Root 权限）：" + fErr);
+                }
+            });
+        }).start();
+    }
+
+    private void showLiveDiagnostics() {
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("机型：").append(Build.MODEL).append(" (").append(Build.DEVICE).append(")\n");
+            sb.append("Android SDK：").append(Build.VERSION.SDK_INT).append("\n");
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo("com.xiaomi.subscreencenter", 0);
+                boolean isSys = pi.applicationInfo != null
+                        && ((pi.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+                sb.append("背屏中心：").append(pi.versionName).append(isSys ? "（系统应用）" : "（异常：用户应用）").append("\n");
+            } catch (Throwable ignored) {
+                sb.append("背屏中心：未安装\n");
+            }
+            sb.append("背屏资源目录：").append(new java.io.File("/product/media/rearscreen").isDirectory() ? "已挂载" : "缺失").append("\n");
+            sb.append("副屏当前亮屏：").append(isRearDisplayOn() ? "是" : "否").append("\n");
+            sb.append("触摸锁定开关：").append(getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_TOUCH_LOCK, 0)).append("\n");
+            sb.append("双击息屏开关：").append(getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_DOUBLE_TAP_SLEEP, 1)).append("\n");
+            sb.append("真全屏开关：").append(getGlobalInt(UnfoldOuterDisplayHook.KEY_REAR_STOCK_FULLSCREEN, 0)).append("\n");
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{
+                        "su", "-c",
+                        "echo '元模块:' $(readlink /data/adb/metamodule 2>/dev/null || echo 缺失); ls /data/adb/modules/ 2>/dev/null | tr '\n' ' '"
+                });
+                java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                String line;
+                sb.append("\nKSU 环境：\n");
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append("\n");
+                }
+                p.waitFor();
+            } catch (Throwable ignored) {
+                sb.append("\nKSU 环境：未授权 Root，无法读取\n");
+            }
+            final String msg = sb.toString().trim();
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("实时环境诊断")
+                            .setMessage(msg)
+                            .setPositiveButton("关闭", null)
+                            .show();
+                }
+            });
+        }).start();
+    }
+
+    private static String shellQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\"'\"'") + "'";
     }
 
     private void toast(String msg) {

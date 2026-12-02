@@ -73,6 +73,8 @@ public final class UnfoldOuterDisplayHook {
     public static final String KEY_REAR_FLIP_ALIGN = "madrid_rear_flip_align";
     /** 背屏引擎总开关：0=关闭背屏引擎(拦截全部自动/手势拉起), 1=开启(默认) */
     public static final String KEY_REAR_ENGINE_ENABLED = "madrid_rear_engine_enabled";
+    /** 双击背屏关闭/息屏：1=开启(默认，拦截原生 goToSleep 改为仅关背屏不锁内屏), 0=关闭(禁止双击锁背屏) */
+    public static final String KEY_REAR_DOUBLE_TAP_SLEEP = "madrid_rear_double_tap_sleep";
     public static final String EXTRA_FOLDED_MODE = "madrid_folded_mode";
 
     private static final float FLIP2_MIN_BRIGHTNESS = 0.000854597f;

@@ -7,7 +7,7 @@
 >
 > **挂载环境提示**：KernelSU 环境下必须先安装并启用 **Magic Mount RS**（或 `meta-overlayfs`）元模块与 **Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip`；`v1.0.1` 刷入脚本已内置元模块检测与用户版残留自动清理。
 
-## 核心特性（v2.0.4）
+## 核心特性（v2.0.5）
 
 - **多场景自由唤起与退出**
   - **指纹键轻拍两下**：支持展开态、半展开态以及合盖解锁进外屏桌面后轻拍两下侧边指纹键快速开关小米 18 背屏（支持系统快捷手势原生菜单注入与开机防重置持久化）；
@@ -28,7 +28,7 @@
 ## 安装与使用步骤
 
 1. 先在 **KernelSU / Magisk** 中安装并启用 **Magic Mount RS**（或 `meta-overlayfs`）与 **Zygisk Next**，确认生效后再刷入 **`madrid_subscreen_port_v1.0.1.zip`** 并重启手机；
-2. 安装本模块 APK（`io.github.aragamiz.madrid2flip_v2.0.4.apk`），在 **LSPosed** 中启用并**务必勾选下方全部 7 个推荐作用域（尤其是 `com.xiaomi.subscreencenter`）**；
+2. 安装本模块 APK（`io.github.aragamiz.madrid2flip_v2.0.5.apk`），在 **LSPosed** 中启用并**务必勾选下方全部 7 个推荐作用域（尤其是 `com.xiaomi.subscreencenter`）**；
 3. 在 **KernelSU** 超级用户列表中授予「Madrid(小米18)背屏移植flip2」Root 权限，重启一次手机使 `system_server` Hook 生效；
 4. 打开模块 App，顶部状态横幅实时同步引擎/背屏状态、半屏/全屏视口、背面触摸状态及背面光感与接近传感器状态（缺少依赖或权限时会自动弹窗引导），通过「背屏引擎开关」「背屏显示开关」即可随时启停；在「系统设置 → 个性背屏」即可自定义半屏/全屏相册轮播、签名、萌宠与 AI 应用卡。
 

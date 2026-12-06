@@ -7,8 +7,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.database.ContentObserver;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -95,9 +97,15 @@ public final class UnfoldOuterDisplayHook {
     private static volatile boolean sReceiverRegistered;
     /** 开机后首次进入背屏时复位一次背屏中心进程，确保 LSPosed 作用域已就绪、新增 Hook 一定被注入 */
     private static volatile boolean sSubscreenResetDone = false;
-    /** 背屏触摸锁定开关的短缓存，避免焦点切换高频路径上反复读 Settings */
-    private static volatile long sRearTouchLockCheckedAt = 0L;
+    /** 背屏触摸锁定开关缓存（由 ContentObserver 异步维护，避免在 WMS 锁内走 Settings IPC） */
     private static volatile boolean sRearTouchLockCached = false;
+    /** 背屏总开关缓存 */
+    private static volatile boolean sRearEngineEnabledCached = true;
+    /** 弯折支架模式开关缓存（由 ContentObserver 异步维护，避免在 PMS 锁内走 Settings IPC） */
+    private static volatile boolean sHalfOpenInnerOffCached = false;
+    /** 外屏自动亮度缩放与上限缓存（避免在 DPC 路径频繁走 Settings IPC） */
+    private static volatile int sRearAutoBrightScaleCached = 100;
+    private static volatile int sRearBrightnessCapCached = 70;
     /** 焦点拦截命中日志的限频时间戳 */
     private static volatile long sRearFocusGuardLogAt = 0L;
     /** 弯折支架模式是否处于激活状态（半展开 + 开关开 + 背屏已拉起） */
@@ -106,8 +114,6 @@ public final class UnfoldOuterDisplayHook {
     private static volatile boolean sHalfStandCommitted = false;
     /** DisplayManagerService 实例引用，用于主动刷新电源状态 */
     private static volatile Object sDisplayManagerService = null;
-    /** 弯折支架开关的短缓存 */
-    private static volatile long sHalfStandCheckedAt = 0L;
     /** 支架模式命中日志限频 */
     private static volatile long sHalfStandLogAt = 0L;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
@@ -198,24 +204,53 @@ public final class UnfoldOuterDisplayHook {
         }
     }
 
-    /** 带 250ms 缓存的防误触开关读取，专供焦点切换高频路径使用。 */
+    /** 无锁读取防误触开关缓存（由 ContentObserver 在主线程异步刷新，绝不在 WMS 锁内触发 IPC）。 */
     private static boolean isRearTouchLockedFast() {
-        long now = System.currentTimeMillis();
-        if (now - sRearTouchLockCheckedAt <= 250L) {
-            return sRearTouchLockCached;
-        }
-        Context ctx = sSystemContext;
+        return sRearTouchLockCached;
+    }
+
+    private static void refreshCachedSettings(Context ctx) {
         if (ctx == null) {
-            return false;
+            return;
         }
         try {
-            sRearTouchLockCached = Settings.Global.getInt(ctx.getContentResolver(),
-                    KEY_REAR_TOUCH_LOCK, 0) == 1;
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            sRearTouchLockCached = Settings.Global.getInt(cr, KEY_REAR_TOUCH_LOCK, 0) == 1;
+            sRearEngineEnabledCached = Settings.Global.getInt(cr, KEY_REAR_ENGINE_ENABLED, 1) == 1;
+            sHalfOpenInnerOffCached = Settings.Global.getInt(cr, KEY_HALF_OPEN_INNER_OFF, 0) == 1;
+            sRearAutoBrightScaleCached = Settings.Global.getInt(cr, KEY_REAR_AUTO_BRIGHT_SCALE, 100);
+            sRearBrightnessCapCached = Settings.Global.getInt(cr, KEY_REAR_BRIGHTNESS_CAP, 70);
         } catch (Throwable ignored) {
-            sRearTouchLockCached = false;
         }
-        sRearTouchLockCheckedAt = now;
-        return sRearTouchLockCached;
+    }
+
+    private static void registerSettingsObserver(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            refreshCachedSettings(ctx);
+            ContentObserver observer = new ContentObserver(sMainHandler) {
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    refreshCachedSettings(ctx);
+                }
+            };
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            String[] keys = new String[]{
+                    KEY_REAR_TOUCH_LOCK,
+                    KEY_REAR_ENGINE_ENABLED,
+                    KEY_HALF_OPEN_INNER_OFF,
+                    KEY_REAR_AUTO_BRIGHT_SCALE,
+                    KEY_REAR_BRIGHTNESS_CAP
+            };
+            for (String key : keys) {
+                cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer);
+            }
+            XposedBridge.log(TAG + ": registered async Settings.Global ContentObserver");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": register Settings.Global ContentObserver failed: " + t);
+        }
     }
 
     /**
@@ -293,41 +328,16 @@ public final class UnfoldOuterDisplayHook {
         }
     }
 
-    /** 当前是否处于弯折支架模式：半展开 + 背屏已开 + 开关开。带短缓存，供电源高频路径使用。 */
+    /**
+     * 当前是否处于弯折支架模式：半展开 + 背屏已开 + 开关开。
+     * 注意：此方法在 DisplayPowerController.requestPowerState（持有 PowerManagerService.mLock）内调用，
+     * 严禁调用 DeviceStateManagerService.getBaseState/getCommittedState（会抢 DSM.mLock 造成三线程死锁）
+     * 或同步访问 SettingsProvider，只能读取无锁 volatile 缓存。
+     */
     private static boolean isStandModeActive() {
-        long now = System.currentTimeMillis();
-        if (now - sHalfStandCheckedAt <= 250L) {
-            return sHalfStandActive;
-        }
-        Context ctx = sSystemContext;
-        if (ctx == null) {
-            return false;
-        }
-        boolean enabled;
-        try {
-            enabled = isRearEngineEnabled(ctx)
-                    && Settings.Global.getInt(ctx.getContentResolver(),
-                            KEY_HALF_OPEN_INNER_OFF, 0) == 1;
-        } catch (Throwable ignored) {
-            enabled = false;
-        }
+        boolean enabled = sRearEngineEnabledCached && sHalfOpenInnerOffCached;
         int baseId = sCurrentBaseState;
         boolean committed5 = sHalfStandCommitted;
-        try {
-            Object svc = sDeviceStateService;
-            if (svc != null) {
-                Optional<?> baseOpt = (Optional<?>) XposedHelpers.callMethod(svc, "getBaseState");
-                Optional<?> comOpt = (Optional<?>) XposedHelpers.callMethod(svc, "getCommittedState");
-                if (baseOpt != null && baseOpt.isPresent()) {
-                    baseId = (int) XposedHelpers.callMethod(baseOpt.get(), "getIdentifier");
-                }
-                if (comOpt != null && comOpt.isPresent()) {
-                    committed5 = ((int) XposedHelpers.callMethod(comOpt.get(), "getIdentifier")) == 5;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        sHalfStandCheckedAt = now;
         boolean active = enabled && baseId == 2 && committed5 && !isFolded(baseId);
         if (active != sHalfStandActive) {
             sHalfStandActive = active;
@@ -356,7 +366,7 @@ public final class UnfoldOuterDisplayHook {
                 XposedBridge.log(TAG + ": forceRefresh mDisplayPowerControllers not SparseArray: " + dpcsObj);
                 return;
             }
-            sHalfStandCheckedAt = 0L;
+            refreshCachedSettings(sSystemContext);
             boolean stand = isStandModeActive();
             boolean interactive = true;
             if (!stand && sSystemContext != null) {
@@ -891,13 +901,8 @@ public final class UnfoldOuterDisplayHook {
                         if (Float.isNaN(val) || val <= FLIP2_MIN_BRIGHTNESS) {
                             return;
                         }
-                        Context ctx = sSystemContext;
-                        int scalePct = 100;
-                        int capPct = 70;
-                        if (ctx != null) {
-                            scalePct = Settings.Global.getInt(ctx.getContentResolver(), KEY_REAR_AUTO_BRIGHT_SCALE, 100);
-                            capPct = Settings.Global.getInt(ctx.getContentResolver(), KEY_REAR_BRIGHTNESS_CAP, 70);
-                        }
+                        int scalePct = sRearAutoBrightScaleCached;
+                        int capPct = sRearBrightnessCapCached;
                         scalePct = Math.max(40, Math.min(130, scalePct));
                         if (scalePct != 100) {
                             val = Math.max(FLIP2_MIN_BRIGHTNESS, val * (scalePct / 100.0f));
@@ -978,7 +983,7 @@ public final class UnfoldOuterDisplayHook {
                                     } else if (ACTION_ENTER_REAR_SCREEN.equals(act)) {
                                         enterRearState("broadcast");
                                     } else if (ACTION_APPLY_STAND_MODE.equals(act)) {
-                                        sHalfStandCheckedAt = 0L;
+                                        refreshCachedSettings(sSystemContext);
                                         XposedBridge.log(TAG + ": APPLY_STAND_MODE broadcast received, refreshing display power");
                                         sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 150L);
                                     } else if (ACTION_RELOAD_REAR_SCREEN.equals(act)) {
@@ -991,8 +996,9 @@ public final class UnfoldOuterDisplayHook {
                             ctx.registerReceiver(receiver, filter, 2);
                             sReceiverRegistered = true;
                             XposedBridge.log(TAG + ": registered ENTER/EXIT rear screen broadcast receiver");
-                            // 开机就绪后异步复位一次背屏中心进程（而非等到用户首次按指纹键时才杀进程导致首次拉起失败）
+                            // 注册 Settings.Global 异步缓存监听，并异步复位一次背屏中心进程
                             final Context bootCtx = ctx;
+                            sMainHandler.post(() -> registerSettingsObserver(bootCtx));
                             sMainHandler.postDelayed(() -> ensureSubscreenHookReady(bootCtx), 4000L);
                         }
                     } catch (Throwable t) {
@@ -1005,9 +1011,9 @@ public final class UnfoldOuterDisplayHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        int lastBaseId = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
+                        final int lastBaseId = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
                                 ? (Integer) param.args[0] : -1;
-                        Object service = XposedHelpers.getObjectField(param.thisObject, "mService");
+                        final Object service = XposedHelpers.getObjectField(param.thisObject, "mService");
                         if (service == null) {
                             return;
                         }
@@ -1017,69 +1023,22 @@ public final class UnfoldOuterDisplayHook {
                         if (baseOpt == null || !baseOpt.isPresent()) {
                             return;
                         }
-                        int baseId = (int) XposedHelpers.callMethod(baseOpt.get(), "getIdentifier");
-                        boolean wasHalfOpen = (sCurrentBaseState == 2);
+                        final int baseId = (int) XposedHelpers.callMethod(baseOpt.get(), "getIdentifier");
+                        final boolean wasHalfOpen = (sCurrentBaseState == 2);
                         sCurrentBaseState = baseId;
-                        boolean nowHalfOpen = (baseId == 2);
-                        if (wasHalfOpen != nowHalfOpen) {
-                            notifyHalfOpenState(nowHalfOpen);
-                        }
-                        int committedId = (committedOpt != null && committedOpt.isPresent())
+                        final boolean nowHalfOpen = (baseId == 2);
+                        final int committedId = (committedOpt != null && committedOpt.isPresent())
                                 ? (int) XposedHelpers.callMethod(committedOpt.get(), "getIdentifier") : -1;
 
-                        // 弯折支架模式状态联动：退出半展开或退出 state=5 时立即恢复内屏亮度，防止内屏卡黑
-                        boolean wasStandActive = sHalfStandActive;
+                        // 在锁内仅更新无锁 volatile 状态标志，严禁在持有 DeviceStateManagerService.mLock 时发广播或走 IPC！
+                        final boolean wasStandActive = sHalfStandActive;
                         sHalfStandCommitted = (committedId == 5);
                         if (baseId != 2 || committedId != 5) {
-                            sHalfStandCheckedAt = 0L;
                             sHalfStandActive = false;
-                            if (wasStandActive) {
-                                sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 80L);
-                            }
-                        } else if (committedId == 5) {
-                            // 已处于 state=5 且刚切到半展开：主动评估并熄灭内屏
-                            sHalfStandCheckedAt = 0L;
-                            sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 120L);
                         }
 
-                        // 1. 合盖（0/1）时：立即取消任何排队中的延迟开启任务（根治合盖经过半展开误触发 state=5 导致外屏黑屏卡死！）
-                        if (baseId == 0 || baseId == 1) {
-                            cancelPendingEnterTasks();
-                            if (committedId == 4 || committedId == 5 || committedId == 6) {
-                                Context ctx = sSystemContext;
-                                boolean foldClose = (ctx == null)
-                                        || Settings.Global.getInt(ctx.getContentResolver(), KEY_FOLD_AUTO_CLOSE, 1) == 1;
-                                if (foldClose) {
-                                    notifyFinishRearLauncher();
-                                    XposedHelpers.callMethod(service, "cancelStateRequestInternal");
-                                    XposedBridge.log(TAG + ": auto-cancelled state=" + committedId + " on fold closed (baseId=" + baseId + ")");
-                                }
-                            }
-                            return;
-                        }
-
-                        // 2. 半展开桌钟/支架模式（baseId == 2 HALF_OPENED）：自动激活背屏（延迟 600ms 防合盖路过误触）
-                        if (baseId == 2 && committedId != 5) {
-                            Context ctx = sSystemContext;
-                            if (ctx != null) {
-                                boolean deskClock = Settings.Global.getInt(ctx.getContentResolver(), KEY_HALF_OPEN_REAR, 0) == 1;
-                                boolean standMode = Settings.Global.getInt(ctx.getContentResolver(), KEY_HALF_OPEN_INNER_OFF, 0) == 1;
-                                if (deskClock || standMode) {
-                                    scheduleEnterRearState(standMode ? "half_open_stand" : "half_open_desk_clock", 600L);
-                                    return;
-                                }
-                            }
-                        }
-
-                        // 3. 展开（从 0/1 变为 2/3）且用户开启了「展开自动开启背屏」时，自动拉起 state=5 + 背屏
-                        boolean wasFolded = (lastBaseId == 0 || lastBaseId == 1);
-                        boolean nowUnfolded = (baseId == 2 || baseId == 3);
-                        if (wasFolded && nowUnfolded && committedId != 5) {
-                            Context ctx = sSystemContext;
-                            if (ctx != null && Settings.Global.getInt(ctx.getContentResolver(), KEY_UNFOLD_AUTO_OPEN, 0) == 1) {
-                                scheduleEnterRearState("unfold_auto", 500L);
-                            }
-                        }
+                        sMainHandler.post(() -> handleBaseStateChangedAsync(
+                                service, lastBaseId, baseId, committedId, wasHalfOpen, nowHalfOpen, wasStandActive));
                     } catch (Throwable t) {
                         XposedBridge.log(TAG + ": handleBaseStateChangedLocked check failed: " + t);
                     }
@@ -1097,15 +1056,18 @@ public final class UnfoldOuterDisplayHook {
                             return;
                         }
                         int reqState = (Integer) param.args[0];
+                        sHalfStandCommitted = (reqState == 5);
                         if (reqState == 6 || reqState == 4) {
                             sCameraOuterActive = true;
-                            notifyFinishRearLauncher(true);
-                            notifyFlipHomeOverlayHide(true);
-                            XposedBridge.log(TAG + ": external requestState(" + reqState + ") -> cleared SubScreenLauncher & hid WatchOverlay");
+                            sMainHandler.post(() -> {
+                                notifyFinishRearLauncher(true);
+                                notifyFlipHomeOverlayHide(true);
+                            });
+                            XposedBridge.log(TAG + ": external requestState(" + reqState + ") -> scheduled SubScreenLauncher clear & WatchOverlay hide");
                         } else if (reqState == 3 || reqState == 0 || reqState == 1) {
                             if (sCameraOuterActive) {
                                 sCameraOuterActive = false;
-                                notifyFlipHomeOverlayHide(false);
+                                sMainHandler.post(() -> notifyFlipHomeOverlayHide(false));
                             }
                         }
                     }
@@ -1113,10 +1075,11 @@ public final class UnfoldOuterDisplayHook {
                 XposedBridge.hookAllMethods(dsmSvcCls, "cancelStateRequestInternal", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
+                        sHalfStandCommitted = false;
                         if (sCameraOuterActive) {
                             sCameraOuterActive = false;
-                            notifyFlipHomeOverlayHide(false);
-                            XposedBridge.log(TAG + ": cancelStateRequestInternal -> restored WatchOverlay");
+                            sMainHandler.post(() -> notifyFlipHomeOverlayHide(false));
+                            XposedBridge.log(TAG + ": cancelStateRequestInternal -> scheduled WatchOverlay restore");
                         }
                     }
                 });
@@ -1127,6 +1090,71 @@ public final class UnfoldOuterDisplayHook {
             XposedBridge.log(TAG + ": hooked DeviceStateManagerServiceImpl fold/unfold lifecycle");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": hook DeviceStateManagerServiceImpl failed: " + t);
+        }
+    }
+
+    /**
+     * 在释放 DeviceStateManagerService.mLock 后于主线程异步执行状态联动、广播与 Settings 读取，
+     * 彻底杜绝 DSM.mLock -> AMS -> PMS.mLock -> DSM.mLock 闭环死锁。
+     */
+    private static void handleBaseStateChangedAsync(
+            Object service, int lastBaseId, int baseId, int committedId,
+            boolean wasHalfOpen, boolean nowHalfOpen, boolean wasStandActive) {
+        try {
+            if (wasHalfOpen != nowHalfOpen) {
+                notifyHalfOpenState(nowHalfOpen);
+            }
+
+            // 弯折支架模式状态联动：退出半展开或退出 state=5 时立即恢复内屏亮度，防止内屏卡黑
+            if (baseId != 2 || committedId != 5) {
+                if (wasStandActive) {
+                    sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 80L);
+                }
+            } else {
+                // 已处于 state=5 且刚切到半展开：主动评估并熄灭内屏
+                sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 120L);
+            }
+
+            // 1. 合盖（0/1）时：立即取消任何排队中的延迟开启任务（根治合盖经过半展开误触发 state=5 导致外屏黑屏卡死！）
+            if (baseId == 0 || baseId == 1) {
+                cancelPendingEnterTasks();
+                if (committedId == 4 || committedId == 5 || committedId == 6) {
+                    Context ctx = sSystemContext;
+                    boolean foldClose = (ctx == null)
+                            || Settings.Global.getInt(ctx.getContentResolver(), KEY_FOLD_AUTO_CLOSE, 1) == 1;
+                    if (foldClose) {
+                        notifyFinishRearLauncher();
+                        XposedHelpers.callMethod(service, "cancelStateRequestInternal");
+                        XposedBridge.log(TAG + ": auto-cancelled state=" + committedId + " on fold closed (baseId=" + baseId + ")");
+                    }
+                }
+                return;
+            }
+
+            // 2. 半展开桌钟/支架模式（baseId == 2 HALF_OPENED）：自动激活背屏（延迟 600ms 防合盖路过误触）
+            if (baseId == 2 && committedId != 5) {
+                Context ctx = sSystemContext;
+                if (ctx != null) {
+                    boolean deskClock = Settings.Global.getInt(ctx.getContentResolver(), KEY_HALF_OPEN_REAR, 0) == 1;
+                    boolean standMode = Settings.Global.getInt(ctx.getContentResolver(), KEY_HALF_OPEN_INNER_OFF, 0) == 1;
+                    if (deskClock || standMode) {
+                        scheduleEnterRearState(standMode ? "half_open_stand" : "half_open_desk_clock", 600L);
+                        return;
+                    }
+                }
+            }
+
+            // 3. 展开（从 0/1 变为 2/3）且用户开启了「展开自动开启背屏」时，自动拉起 state=5 + 背屏
+            boolean wasFolded = (lastBaseId == 0 || lastBaseId == 1);
+            boolean nowUnfolded = (baseId == 2 || baseId == 3);
+            if (wasFolded && nowUnfolded && committedId != 5) {
+                Context ctx = sSystemContext;
+                if (ctx != null && Settings.Global.getInt(ctx.getContentResolver(), KEY_UNFOLD_AUTO_OPEN, 0) == 1) {
+                    scheduleEnterRearState("unfold_auto", 500L);
+                }
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": handleBaseStateChangedAsync failed: " + t);
         }
     }
 
@@ -1202,7 +1230,6 @@ public final class UnfoldOuterDisplayHook {
                     // 半展开支架模式下，state=5 提交后主动刷新一次电源状态，确保内屏立刻熄灭，并同步通知背屏固定摄像头朝下
                     if (sCurrentBaseState == 2) {
                         sHalfStandCommitted = true;
-                        sHalfStandCheckedAt = 0L;
                         notifyHalfOpenState(true);
                         sMainHandler.postDelayed(UnfoldOuterDisplayHook::forceRefreshAllDisplayPower, 150L);
                     } else {
@@ -1318,7 +1345,6 @@ public final class UnfoldOuterDisplayHook {
         boolean wasStandActive = sHalfStandActive;
         sHalfStandCommitted = false;
         sHalfStandActive = false;
-        sHalfStandCheckedAt = 0L;
         notifyFinishRearLauncher();
         Object service = sDeviceStateService;
         if (service == null) {

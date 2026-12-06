@@ -38,8 +38,10 @@
   - 必须**先安装并启用 Magic Mount RS（或 `meta-overlayfs`）与 Zygisk Next**，再刷入 `madrid_subscreen_port_v1.0.1.zip` 并重启；
   - 如果此前手动安装过用户版 `com.xiaomi.subscreencenter` APK（位于 `/data/app/`），会遮蔽系统挂载版导致白屏无权限；`madrid_subscreen_port_v1.0.1.zip` 与模块自检均已支持自动清理用户版残留，清理后重启即可。
 - **已挂载背屏模块，但开启背屏瞬间闪退 / 白屏 / 触摸锁定无效**：
-  - 通常是 **LSPosed 漏勾了 `com.xiaomi.subscreencenter`** 所致：Zygisk Next 会对不在 LSPosed 作用域内的应用执行卸载（`umount`），或清理/重装包后 LSPosed 会自动取消其勾选；
-  - 解决方法：在 **LSPosed 中勾选 `com.xiaomi.subscreencenter`**（如列表隐藏了系统应用请先开启“显示系统应用”）并重启；若同时安装了月虹隐藏（`YH_YC`）、悲伤压缩包（`bszip`）等环境隐藏模块，也请将 `com.xiaomi.subscreencenter` 从隐藏/卸载列表中放行（或在 KernelSU 超级用户中为 `com.xiaomi.subscreencenter` 关闭「卸载模块」）。
+  - 首先请检查 **LSPosed 作用域是否已勾选背屏（`com.xiaomi.subscreencenter`）**（如列表隐藏了系统应用请先开启“显示系统应用”，清理或重装模块后也请重新检查勾选）并重启；
+  - **如勾选后仍有白屏问题**：请在 **KernelSU → 超级用户 → 背屏（`com.xiaomi.subscreencenter`）→ App Profile 选择「自定义」→ 关闭「卸载模块」**（避免 KernelSU / Zygisk Next 卸载已挂载的资源，同时也能帮助导出完整日志 debug）；若安装了月虹隐藏（`YH_YC`）、悲伤压缩包（`bszip`）等环境隐藏模块，也请将 `com.xiaomi.subscreencenter` 放行。
+- **如无法跳过新手引导 / 反复弹出教程**：
+  - 请尝试**卸载并重装模块**（确认 LSPosed 作用域勾选完整并重启后），进入背屏后**一次性完整走完新手引导流程**（引导期间不要中途息屏或平放桌面触发贴桌防误触退出，确保 `guide_completed` 标记正常写入）。
 - **开启后半边黑屏/被侧边栏遮挡、或「背屏触摸锁定」仍能点到右侧按钮**：
   - 请检查是否同时启用了其他外屏悬浮侧栏/小部件模块（如 `FlipDuo` 等在 `SystemUI` 叠加顶层悬浮窗的模块），这类顶层悬浮层会遮挡背屏视口并绕过背屏中心的触摸锁定，建议停用冲突模块后重启。
 - **已知硬件与系统限制说明（已弃用相关实验开关）**：
